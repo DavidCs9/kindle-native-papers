@@ -81,10 +81,19 @@ export const enrichFigures = async (
     }
   }
 
-  const hasAnyFigureImage = blocks.some((block) => block.kind === "figure" && block.imagePath);
-  if (!hasAnyFigureImage && pageImages.length > 0) {
+  // Only fall back to full-page scans when a page has essentially no recoverable text.
+  // Dumping every page image into a reflowable EPUB destroys Kindle readability.
+  const textCharsByPage = new Map<number, number>();
+  for (const block of blocks) {
+    if (!block.text) continue;
+    if (block.kind === "header" || block.kind === "footer") continue;
+    textCharsByPage.set(block.page, (textCharsByPage.get(block.page) ?? 0) + block.text.length);
+  }
+  if (!blocks.some((block) => block.kind === "figure" && block.imagePath) && pageImages.length > 0) {
     for (const image of pageImages) {
-      pagesNeedingFallback.add(image.page);
+      if ((textCharsByPage.get(image.page) ?? 0) < 80) {
+        pagesNeedingFallback.add(image.page);
+      }
     }
   }
 
