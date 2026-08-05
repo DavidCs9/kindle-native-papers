@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import type { Block } from "@aws-sdk/client-textract";
+import { cleanupDocument } from "./cleanup.js";
 import { buildEpub } from "./epub.js";
 import { enrichFigures, writeJson } from "./figures.js";
 import { textractBlocksToDocument } from "./ir.js";
@@ -82,6 +83,7 @@ export const convertPdfBufferToEpub = async (opts: ConvertOptions): Promise<Conv
     blocks,
     sourceFileName: opts.sourceFileName,
   });
+  document = cleanupDocument(document);
   document = await enrichFigures(document, opts.pageImages ?? [], figuresDir);
   await writeJson(irPath, document);
   await writeFile(markdownPath, documentToMarkdown(document), "utf8");

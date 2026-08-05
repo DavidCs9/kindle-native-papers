@@ -11,6 +11,8 @@
     "build": "npm run build -w @kindle-papers/converter && npm run build -w @kindle-papers/api && npm run build -w @kindle-papers/web",
     "build:converter": "npm run build -w @kindle-papers/converter",
     "spike:naur": "npm run build:converter && tsx scripts/spike-naur.ts",
+    "iter:naur-quality": "npm run build:converter && tsx scripts/iter-naur-quality.ts",
+    "test:converter": "tsx packages/converter/cleanup.selftest.ts",
     "deploy": "bash infra/deploy.sh",
     "typecheck": "npm run build:converter && npm run typecheck -w @kindle-papers/converter && npm run typecheck -w @kindle-papers/api && npm run typecheck -w @kindle-papers/web"
   },

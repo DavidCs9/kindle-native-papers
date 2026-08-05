@@ -8,6 +8,12 @@ export type {
 } from "./types.js";
 export { textractBlocksToDocument } from "./ir.js";
 export {
+  cleanupDocument,
+  dehyphenateText,
+  isNoiseBlock,
+  joinBrokenParagraphs,
+} from "./cleanup.js";
+export {
   collectAnalysisBlocks,
   ConverterError,
   createTextractClient,

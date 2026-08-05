@@ -1,4 +1,5 @@
 import type { Block } from "@aws-sdk/client-textract";
+import { dehyphenateText } from "./cleanup.js";
 import type { BlockKind, BoundingBox, DocumentBlock, PaperDocument } from "./types.js";
 
 const layoutKind = (blockType: string | undefined): BlockKind | null => {
@@ -37,32 +38,88 @@ const bboxFromBlock = (block: Block): BoundingBox | undefined => {
   };
 };
 
+const centerX = (block: Block): number => {
+  const box = block.Geometry?.BoundingBox;
+  if (!box) return 0;
+  return (box.Left ?? 0) + (box.Width ?? 0) / 2;
+};
+
+/**
+ * Detect a vertical gutter between columns from block center-x histogram.
+ * Returns the split x in [0,1], or null for single-column pages.
+ */
+export const detectColumnSplit = (blocks: readonly Block[]): number | null => {
+  const centers = blocks
+    .map(centerX)
+    .filter((x) => x > 0.05 && x < 0.95)
+    .sort((a, b) => a - b);
+  if (centers.length < 4) return null;
+
+  // Largest gap in the middle band suggests two columns
+  let bestGap = 0;
+  let bestMid = 0.5;
+  for (let i = 0; i < centers.length - 1; i += 1) {
+    const gap = centers[i + 1]! - centers[i]!;
+    const mid = (centers[i + 1]! + centers[i]!) / 2;
+    if (mid < 0.28 || mid > 0.72) continue;
+    if (gap > bestGap) {
+      bestGap = gap;
+      bestMid = mid;
+    }
+  }
+  if (bestGap < 0.08) return null;
+
+  const leftCount = centers.filter((x) => x < bestMid).length;
+  const rightCount = centers.length - leftCount;
+  if (leftCount < 2 || rightCount < 2) return null;
+  return bestMid;
+};
+
+/** Column-major reading order: page → column (L then R) → top → left. */
+export const compareReadingOrder = (a: Block, b: Block, splitByPage: ReadonlyMap<number, number | null>): number => {
+  const ap = a.Page ?? 1;
+  const bp = b.Page ?? 1;
+  if (ap !== bp) return ap - bp;
+
+  const split = splitByPage.get(ap) ?? null;
+  const at = a.Geometry?.BoundingBox?.Top ?? 0;
+  const bt = b.Geometry?.BoundingBox?.Top ?? 0;
+  const al = a.Geometry?.BoundingBox?.Left ?? 0;
+  const bl = b.Geometry?.BoundingBox?.Left ?? 0;
+
+  if (split != null) {
+    const aCol = centerX(a) < split ? 0 : 1;
+    const bCol = centerX(b) < split ? 0 : 1;
+    if (aCol !== bCol) return aCol - bCol;
+  }
+  return at - bt || al - bl;
+};
+
 const childText = (block: Block, byId: ReadonlyMap<string, Block>): string => {
-  if (block.Text?.trim()) return block.Text.trim();
+  if (block.Text?.trim()) return dehyphenateText(block.Text.trim());
   const childIds = block.Relationships?.find((relation) => relation.Type === "CHILD")?.Ids ?? [];
   const parts: string[] = [];
   for (const id of childIds) {
     const child = byId.get(id);
     if (!child) continue;
+    let piece = "";
     if (child.BlockType === "LINE" && child.Text) {
-      parts.push(child.Text.trim());
-      continue;
+      piece = child.Text.trim();
+    } else if (child.BlockType === "WORD" && child.Text) {
+      piece = child.Text.trim();
+    } else {
+      piece = childText(child, byId);
     }
-    if (child.BlockType === "WORD" && child.Text) {
-      parts.push(child.Text.trim());
-      continue;
+    if (!piece) continue;
+    const prev = parts[parts.length - 1];
+    if (prev && /[A-Za-z]-$/.test(prev) && /^[a-z]/.test(piece)) {
+      parts[parts.length - 1] = `${prev.slice(0, -1)}${piece}`;
+    } else {
+      parts.push(piece);
     }
-    const nested = childText(child, byId);
-    if (nested) parts.push(nested);
   }
-  return parts.join(" ").replace(/\s+/g, " ").trim();
+  return dehyphenateText(parts.join(" ").replace(/\s+/g, " ").trim());
 };
-
-const sortKey = (block: Block): [number, number, number] => [
-  block.Page ?? 1,
-  block.Geometry?.BoundingBox?.Top ?? 0,
-  block.Geometry?.BoundingBox?.Left ?? 0,
-];
 
 const guessHeadingLevel = (text: string, kind: BlockKind): number | undefined => {
   if (kind === "title") return 1;
@@ -83,21 +140,33 @@ export const textractBlocksToDocument = (opts: {
   readonly titleHint?: string;
 }): PaperDocument => {
   const byId = new Map(opts.blocks.map((block) => [block.Id ?? "", block]));
-  const layoutBlocks = opts.blocks
-    .filter((block) => block.BlockType?.startsWith("LAYOUT_"))
-    .slice()
-    .sort((a, b) => {
-      const [ap, at, al] = sortKey(a);
-      const [bp, bt, bl] = sortKey(b);
-      return ap - bp || at - bt || al - bl;
-    });
+  const layoutBlocks = opts.blocks.filter((block) => block.BlockType?.startsWith("LAYOUT_"));
 
   const pageCount = opts.blocks.reduce((max, block) => Math.max(max, block.Page ?? 1), 1);
   const documentBlocks: DocumentBlock[] = [];
   let order = 0;
 
   if (layoutBlocks.length > 0) {
+    const byPage = new Map<number, Block[]>();
     for (const block of layoutBlocks) {
+      const page = block.Page ?? 1;
+      const list = byPage.get(page) ?? [];
+      list.push(block);
+      byPage.set(page, list);
+    }
+    const splitByPage = new Map<number, number | null>();
+    for (const [page, pageBlocks] of byPage) {
+      // Only use text-like layout blocks for column detection
+      const textish = pageBlocks.filter((b) => {
+        const kind = layoutKind(b.BlockType);
+        return kind === "paragraph" || kind === "heading" || kind === "title" || kind === "list_item";
+      });
+      splitByPage.set(page, detectColumnSplit(textish.length >= 4 ? textish : pageBlocks));
+    }
+
+    const sorted = layoutBlocks.slice().sort((a, b) => compareReadingOrder(a, b, splitByPage));
+
+    for (const block of sorted) {
       const kind = layoutKind(block.BlockType);
       if (!kind) continue;
       if (kind === "header" || kind === "footer") continue;
@@ -116,16 +185,21 @@ export const textractBlocksToDocument = (opts: {
       });
     }
   } else {
-    const lines = opts.blocks
-      .filter((block) => block.BlockType === "LINE" && block.Text)
-      .slice()
-      .sort((a, b) => {
-        const [ap, at, al] = sortKey(a);
-        const [bp, bt, bl] = sortKey(b);
-        return ap - bp || at - bt || al - bl;
-      });
+    const lines = opts.blocks.filter((block) => block.BlockType === "LINE" && block.Text);
+    const byPage = new Map<number, Block[]>();
     for (const block of lines) {
-      const text = block.Text?.trim() ?? "";
+      const page = block.Page ?? 1;
+      const list = byPage.get(page) ?? [];
+      list.push(block);
+      byPage.set(page, list);
+    }
+    const splitByPage = new Map<number, number | null>();
+    for (const [page, pageBlocks] of byPage) {
+      splitByPage.set(page, detectColumnSplit(pageBlocks));
+    }
+    const sorted = lines.slice().sort((a, b) => compareReadingOrder(a, b, splitByPage));
+    for (const block of sorted) {
+      const text = dehyphenateText(block.Text?.trim() ?? "");
       if (!text) continue;
       const looksHeading =
         text.length <= 80 &&
