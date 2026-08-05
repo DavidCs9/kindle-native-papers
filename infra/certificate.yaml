@@ -1,0 +1,31 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: ACM certificate for kindle.castrodavid.dev (must deploy in us-east-1 for CloudFront).
+
+Parameters:
+  DomainName:
+    Type: String
+    Default: kindle.castrodavid.dev
+  HostedZoneId:
+    Type: String
+    Default: Z09057602V6K42SQPOMLC
+
+Resources:
+  WebCertificate:
+    Type: AWS::CertificateManager::Certificate
+    Properties:
+      DomainName: !Ref DomainName
+      DomainValidationOptions:
+        - DomainName: !Ref DomainName
+          HostedZoneId: !Ref HostedZoneId
+      ValidationMethod: DNS
+      Tags:
+        - Key: Project
+          Value: kindle-native-papers
+
+Outputs:
+  CertificateArn:
+    Value: !Ref WebCertificate
+    Export:
+      Name: !Sub "${AWS::StackName}-CertificateArn"
+  DomainName:
+    Value: !Ref DomainName

@@ -1,0 +1,34 @@
+# Kindle-Native Papers
+
+Convert scientific/engineering PDFs (including scans) into high-quality Kindle-friendly EPUBs.
+
+## MVP scope
+
+- Personal tool behind Cognito at `kindle.castrodavid.dev`
+- Engine: Amazon Textract (`LAYOUT`)
+- First target: scanned Naur PDF
+- Output: reflowable EPUB (sideload to e-ink Kindle)
+
+## Quality spike (Phase 1)
+
+```bash
+npm install
+export AWS_REGION=us-east-2
+export SPIKE_BUCKET=kindle-papers-spike-<your-account-or-suffix>
+# optional: NAUR_PDF=/path/to/Naur.pdf
+npm run spike:naur
+```
+
+Outputs land in `artifacts/naur/` (gitignored): Textract JSON, IR, markdown dump, EPUB, figure crops.
+
+## Repo layout
+
+- `packages/converter` — Textract → IR → EPUB
+- `scripts/spike-naur.ts` — local quality spike
+- `apps/api` — Lambda handlers
+- `apps/web` — React SPA
+- `infra/` — CloudFormation
+
+## Deploy (Phase 2)
+
+See [`infra/README.md`](infra/README.md).
