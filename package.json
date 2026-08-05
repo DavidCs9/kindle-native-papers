@@ -12,7 +12,7 @@
     "build:converter": "npm run build -w @kindle-papers/converter",
     "spike:naur": "npm run build:converter && tsx scripts/spike-naur.ts",
     "deploy": "bash infra/deploy.sh",
-    "typecheck": "npm run typecheck -w @kindle-papers/converter && npm run typecheck -w @kindle-papers/api && npm run typecheck -w @kindle-papers/web"
+    "typecheck": "npm run build:converter && npm run typecheck -w @kindle-papers/converter && npm run typecheck -w @kindle-papers/api && npm run typecheck -w @kindle-papers/web"
   },
   "devDependencies": {
     "tsx": "^4.19.3",

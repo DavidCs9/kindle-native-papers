@@ -27,5 +27,8 @@
     "@types/aws-lambda": "^8.10.147",
     "@types/node": "^24.13.3",
     "esbuild": "^0.25.1"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }
