@@ -18,6 +18,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { tracer } from "./observability.js";
 
 export type JobStatus =
   | "awaiting_upload"
@@ -60,9 +61,11 @@ const bucketName = process.env.DATA_BUCKET_NAME ?? "";
 const queueUrl = process.env.JOBS_QUEUE_URL ?? "";
 const historyLimit = Number(process.env.HISTORY_LIMIT ?? "20");
 
-const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({ region }));
-const s3 = new S3Client({ region });
-const sqs = new SQSClient({ region });
+const ddb = DynamoDBDocumentClient.from(
+  tracer.captureAWSv3Client(new DynamoDBClient({ region })),
+);
+const s3 = tracer.captureAWSv3Client(new S3Client({ region }));
+const sqs = tracer.captureAWSv3Client(new SQSClient({ region }));
 
 export const jobKeys = (userId: string, jobId: string) => ({
   pk: `USER#${userId}`,

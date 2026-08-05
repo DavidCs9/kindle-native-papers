@@ -157,6 +157,7 @@ Resources:
             Action: sts:AssumeRole
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - arn:aws:iam::aws:policy/AWSXRayDaemonWriteAccess
       Policies:
         - PolicyName: KindlePapersAccess
           PolicyDocument:
@@ -206,6 +207,8 @@ Resources:
       Role: !GetAtt LambdaRole.Arn
       Timeout: 30
       MemorySize: 512
+      TracingConfig:
+        Mode: Active
       Code:
         S3Bucket: !Ref ApiCodeS3Bucket
         S3Key: !Ref ApiCodeS3Key
@@ -215,6 +218,10 @@ Resources:
           DATA_BUCKET_NAME: !Ref DataBucket
           JOBS_QUEUE_URL: !Ref JobsQueue
           HISTORY_LIMIT: !Ref HistoryLimit
+          POWERTOOLS_SERVICE_NAME: kindle-papers
+          POWERTOOLS_LOG_LEVEL: INFO
+          POWERTOOLS_LOGGER_LOG_EVENT: "false"
+          POWERTOOLS_TRACE_ENABLED: "true"
 
   WorkerFunction:
     Type: AWS::Lambda::Function
@@ -226,6 +233,8 @@ Resources:
       Role: !GetAtt LambdaRole.Arn
       Timeout: 900
       MemorySize: 2048
+      TracingConfig:
+        Mode: Active
       EphemeralStorage:
         Size: 2048
       Code:
@@ -236,6 +245,10 @@ Resources:
           JOBS_TABLE_NAME: !Ref JobsTable
           DATA_BUCKET_NAME: !Ref DataBucket
           JOBS_QUEUE_URL: !Ref JobsQueue
+          POWERTOOLS_SERVICE_NAME: kindle-papers
+          POWERTOOLS_LOG_LEVEL: INFO
+          POWERTOOLS_LOGGER_LOG_EVENT: "false"
+          POWERTOOLS_TRACE_ENABLED: "true"
 
   WorkerEventSource:
     Type: AWS::Lambda::EventSourceMapping
@@ -277,6 +290,24 @@ Resources:
       IntegrationUri: !GetAtt ApiFunction.Arn
       PayloadFormatVersion: "2.0"
       TimeoutInMillis: 30000
+
+  # JWT on $default also catches OPTIONS preflight and returns 401 (browsers require 2xx).
+  # Explicit unauthenticated OPTIONS routes let API Gateway CORS / Lambda succeed.
+  OptionsRootRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "OPTIONS /"
+      AuthorizationType: NONE
+      Target: !Sub "integrations/${ApiIntegration}"
+
+  OptionsProxyRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "OPTIONS /{proxy+}"
+      AuthorizationType: NONE
+      Target: !Sub "integrations/${ApiIntegration}"
 
   DefaultRoute:
     Type: AWS::ApiGatewayV2::Route

@@ -37,7 +37,14 @@ aws cognito-idp admin-set-user-password \
   --permanent
 ```
 
-## Local quality spike (no deploy)
+## Observability
+
+Lambdas use Powertools **Logger** + **Tracer** (X-Ray Active tracing).
+
+- Structured JSON logs with `service`, `cold_start`, and request context
+- X-Ray annotations: `userId`, `jobId`, `ColdStart`, `Service`
+- AWS SDK v3 clients (DynamoDB, S3, SQS) are patched via `captureAWSv3Client`
+
 
 ```bash
 npm run spike:naur

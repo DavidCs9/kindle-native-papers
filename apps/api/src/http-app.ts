@@ -5,8 +5,7 @@ import {
   Router,
   UnauthorizedError,
 } from "@aws-lambda-powertools/event-handler/http";
-import { cors } from "@aws-lambda-powertools/event-handler/http/middleware";
-import { Logger } from "@aws-lambda-powertools/logger";
+import { cors, tracer as tracerMiddleware } from "@aws-lambda-powertools/event-handler/http/middleware";
 import type {
   APIGatewayProxyEventV2,
   APIGatewayProxyStructuredResultV2,
@@ -19,10 +18,11 @@ import {
   listJobsForUser,
   queueJob,
 } from "./jobs.js";
+import { logger, tracer } from "./observability.js";
 
-const logger = new Logger({ serviceName: "kindle-papers-api" });
 const app = new Router({ logger });
 
+app.use(tracerMiddleware(tracer));
 app.use(
   cors({
     origin: "*",
@@ -51,7 +51,18 @@ const userIdFromEvent = (event: unknown): string => {
 };
 
 app.use(async ({ reqCtx, next }) => {
-  userIdFromEvent(reqCtx.event);
+  if (reqCtx.event && typeof reqCtx.event === "object") {
+    const method =
+      (reqCtx.event as APIGatewayProxyEventV2).requestContext?.http?.method ??
+      reqCtx.req.method;
+    if (method === "OPTIONS") {
+      await next();
+      return;
+    }
+  }
+  const userId = userIdFromEvent(reqCtx.event);
+  logger.appendKeys({ userId });
+  tracer.putAnnotation("userId", userId);
   await next();
 });
 
@@ -59,6 +70,7 @@ app.get("/health", async () => ({ ok: true }));
 
 app.get("/jobs", async ({ event }) => {
   const userId = userIdFromEvent(event);
+  logger.info("Listing jobs");
   const jobs = await listJobsForUser(userId);
   return {
     jobs: jobs.map((job) => ({
@@ -89,6 +101,8 @@ app.post("/jobs", async ({ req, event }) => {
     fileName,
     payload.contentType ?? "application/pdf",
   );
+  logger.info("Created upload job", { jobId: created.jobId, fileName });
+  tracer.putAnnotation("jobId", created.jobId);
   return {
     statusCode: HttpStatusCodes.CREATED,
     body: {
@@ -101,6 +115,7 @@ app.post("/jobs", async ({ req, event }) => {
 
 app.post("/jobs/:jobId/start", async ({ params, event }) => {
   const userId = userIdFromEvent(event);
+  tracer.putAnnotation("jobId", params.jobId);
   const job = await getJobForUser(userId, params.jobId);
   if (!job) throw new NotFoundError("Job not found");
   if (job.status !== "awaiting_upload" && job.status !== "failed") {
@@ -110,6 +125,7 @@ app.post("/jobs/:jobId/start", async ({ params, event }) => {
     };
   }
   await queueJob(userId, params.jobId);
+  logger.info("Queued conversion job", { jobId: params.jobId });
   return {
     statusCode: HttpStatusCodes.ACCEPTED,
     body: { jobId: params.jobId, status: "queued" },
@@ -118,6 +134,7 @@ app.post("/jobs/:jobId/start", async ({ params, event }) => {
 
 app.get("/jobs/:jobId", async ({ params, event }) => {
   const userId = userIdFromEvent(event);
+  tracer.putAnnotation("jobId", params.jobId);
   const job = await getJobForUser(userId, params.jobId);
   if (!job) throw new NotFoundError("Job not found");
   return {
@@ -134,6 +151,7 @@ app.get("/jobs/:jobId", async ({ params, event }) => {
 
 app.get("/jobs/:jobId/download", async ({ params, event }) => {
   const userId = userIdFromEvent(event);
+  tracer.putAnnotation("jobId", params.jobId);
   const job = await getJobForUser(userId, params.jobId);
   if (!job) throw new NotFoundError("Job not found");
   if (job.status !== "succeeded" || !job.epubKey) {
@@ -143,6 +161,7 @@ app.get("/jobs/:jobId/download", async ({ params, event }) => {
     };
   }
   const downloadUrl = await createEpubDownloadUrl(job.epubKey);
+  logger.info("Issued EPUB download URL", { jobId: params.jobId });
   return {
     downloadUrl,
     fileName: job.sourceFileName.replace(/\.pdf$/i, ".epub"),
