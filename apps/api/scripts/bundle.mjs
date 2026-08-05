@@ -17,7 +17,7 @@ await build({
   entryNames: "[name]",
   bundle: true,
   platform: "node",
-  target: "node20",
+  target: "node24",
   format: "cjs",
   sourcemap: true,
   external: ["sharp"],

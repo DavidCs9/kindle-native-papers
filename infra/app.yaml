@@ -201,7 +201,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: !Sub "${AWS::StackName}-api"
-      Runtime: nodejs20.x
+      Runtime: nodejs24.x
       Architectures: [x86_64]
       Handler: api.handler
       Role: !GetAtt LambdaRole.Arn
@@ -227,7 +227,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: !Sub "${AWS::StackName}-worker"
-      Runtime: nodejs20.x
+      Runtime: nodejs24.x
       Architectures: [x86_64]
       Handler: worker.handler
       Role: !GetAtt LambdaRole.Arn

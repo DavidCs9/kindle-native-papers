@@ -29,6 +29,11 @@ Outputs land in `artifacts/naur/` (gitignored): Textract JSON, IR, markdown dump
 - `apps/web` — React SPA
 - `infra/` — CloudFormation
 
-## Deploy (Phase 2)
+## Deploy
 
-See [`infra/README.md`](infra/README.md).
+```bash
+export AWS_REGION=us-east-2
+bash infra/deploy.sh
+```
+
+CI/CD: pushes to `main` run typecheck/build then deploy via GitHub OIDC. See [`infra/README.md`](infra/README.md).

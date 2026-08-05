@@ -21,6 +21,26 @@ Creates/uses:
 - App stack `kindle-papers-app` in **us-east-2** (API, Cognito, Lambdas, DynamoDB, data S3)
 - Artifact bucket `kindle-papers-deploy-<account>-us-east-2` (same region as Lambdas)
 
+### GitHub Actions CI/CD
+
+Pushes to `main` run quality checks then deploy via OIDC (no long-lived AWS keys).
+
+```bash
+# one-time: deploy the GitHub OIDC role (local admin credentials)
+aws cloudformation deploy \
+  --region us-east-2 \
+  --stack-name kindle-papers-github-deploy \
+  --template-file infra/github-deploy-role.yaml \
+  --capabilities CAPABILITY_NAMED_IAM
+```
+
+Workflow: [`.github/workflows/ci-cd.yml`](../.github/workflows/ci-cd.yml)  
+Role: `arn:aws:iam::225989371926:role/kindle-papers-github-deploy` (trusted only for `refs/heads/main` on this repo)
+
+### Branch protection
+
+`main` requires a pull request and a passing `quality` check before merge.
+
 ## Create a user manually
 
 ```bash

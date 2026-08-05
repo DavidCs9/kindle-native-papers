@@ -1,0 +1,158 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: GitHub Actions OIDC deploy role for kindle-native-papers (main branch only).
+
+Parameters:
+  GitHubOidcProviderArn:
+    Type: String
+    Default: arn:aws:iam::225989371926:oidc-provider/token.actions.githubusercontent.com
+  GitHubOwner:
+    Type: String
+    Default: DavidCs9
+  GitHubOwnerId:
+    Type: Number
+    Default: 105255351
+  GitHubRepository:
+    Type: String
+    Default: kindle-native-papers
+  GitHubRepositoryId:
+    Type: Number
+    Default: 1324534229
+  AppStackName:
+    Type: String
+    Default: kindle-papers-app
+  CertStackName:
+    Type: String
+    Default: kindle-papers-cert
+  ArtifactBucketName:
+    Type: String
+    Default: kindle-papers-deploy-225989371926-us-east-2
+  HostedZoneId:
+    Type: String
+    Default: Z09057602V6K42SQPOMLC
+
+Resources:
+  GitHubDeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: kindle-papers-github-deploy
+      Description: Deploys kindle-native-papers from GitHub Actions on main.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref GitHubOidcProviderArn
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub >-
+                  repo:${GitHubOwner}@${GitHubOwnerId}/${GitHubRepository}@${GitHubRepositoryId}:ref:refs/heads/main
+      Policies:
+        - PolicyName: KindlePapersDeploy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: CloudFormationStacks
+                Effect: Allow
+                Action:
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:CreateStack
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:DescribeStackResource
+                  - cloudformation:DescribeStackResources
+                  - cloudformation:DescribeStacks
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:GetTemplate
+                  - cloudformation:GetTemplateSummary
+                  - cloudformation:ListChangeSets
+                  - cloudformation:ListStackResources
+                  - cloudformation:UpdateStack
+                Resource:
+                  - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AppStackName}/*
+                  - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AppStackName}
+                  - !Sub arn:${AWS::Partition}:cloudformation:us-east-1:${AWS::AccountId}:stack/${CertStackName}/*
+                  - !Sub arn:${AWS::Partition}:cloudformation:us-east-1:${AWS::AccountId}:stack/${CertStackName}
+              - Sid: CloudFormationDescribeAny
+                Effect: Allow
+                Action:
+                  - cloudformation:DescribeStacks
+                  - cloudformation:GetTemplateSummary
+                Resource: "*"
+              - Sid: ArtifactBucket
+                Effect: Allow
+                Action:
+                  - s3:CreateBucket
+                  - s3:ListBucket
+                  - s3:GetBucketLocation
+                  - s3:GetBucketPolicy
+                  - s3:PutBucketPolicy
+                  - s3:PutBucketPublicAccessBlock
+                  - s3:PutBucketVersioning
+                  - s3:PutEncryptionConfiguration
+                  - s3:PutBucketTagging
+                Resource: !Sub arn:${AWS::Partition}:s3:::${ArtifactBucketName}
+              - Sid: ArtifactObjects
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:AbortMultipartUpload
+                Resource: !Sub arn:${AWS::Partition}:s3:::${ArtifactBucketName}/*
+              - Sid: AppDataAndWebBuckets
+                Effect: Allow
+                Action:
+                  - s3:*
+                Resource:
+                  - !Sub arn:${AWS::Partition}:s3:::${AppStackName}-*
+                  - !Sub arn:${AWS::Partition}:s3:::${AppStackName}-*/*
+              - Sid: ProvisionServices
+                Effect: Allow
+                Action:
+                  - acm:*
+                  - apigateway:*
+                  - cloudfront:*
+                  - cognito-idp:*
+                  - dynamodb:*
+                  - iam:AttachRolePolicy
+                  - iam:CreateRole
+                  - iam:DeleteRole
+                  - iam:DeleteRolePolicy
+                  - iam:DetachRolePolicy
+                  - iam:GetRole
+                  - iam:GetRolePolicy
+                  - iam:PassRole
+                  - iam:PutRolePolicy
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:UpdateAssumeRolePolicy
+                  - lambda:*
+                  - logs:*
+                  - route53:ChangeResourceRecordSets
+                  - route53:GetChange
+                  - route53:GetHostedZone
+                  - route53:ListHostedZonesByName
+                  - route53:ListResourceRecordSets
+                  - sqs:*
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                  - xray:GetSamplingRules
+                  - xray:GetSamplingTargets
+                Resource: "*"
+              - Sid: Route53HostedZone
+                Effect: Allow
+                Action:
+                  - route53:ChangeResourceRecordSets
+                  - route53:GetHostedZone
+                  - route53:ListResourceRecordSets
+                Resource: !Sub arn:${AWS::Partition}:route53:::hostedzone/${HostedZoneId}
+
+Outputs:
+  GitHubDeployRoleArn:
+    Description: Role ARN for aws-actions/configure-aws-credentials in GitHub Actions.
+    Value: !GetAtt GitHubDeployRole.Arn
+  GitHubDeployRoleName:
+    Value: !Ref GitHubDeployRole
