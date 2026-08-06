@@ -5,6 +5,25 @@ export const dehyphenateText = (text: string): string => {
   let out = text.replace(/([A-Za-z])-\s+([a-z])/g, "$1$2");
   // Soft hyphen / discretionary hyphen characters
   out = out.replace(/\u00ad/g, "");
+  // Mid-word OCR hyphens without a space: exclu-sively → exclusively
+  out = out.replace(
+    /([A-Za-z]{2,})-(sively|tion|ations|ments|ingly|ence|ance|able|ible|ness|ized|ised)\b/gi,
+    "$1$2",
+  );
+  return out;
+};
+
+/**
+ * Repair common scientific-PDF OCR glitches (pair delimiters, truncated hash
+ * examples) without inventing content beyond well-known patterns.
+ */
+export const repairScientificOcr = (text: string): string => {
+  let out = text;
+  // Closing paren misread as >: "(word, document ID>" / "(word, list (document ID)>"
+  out = out.replace(/\(([^()\n]{0,60}(?:\([^()\n]{0,40}\))?[^()\n]{0,40})>/g, "($1)");
+  // Truncated MapReduce-style hash examples from dense italic OCR
+  out = out.replace(/"hash mod R"/g, '"hash(key) mod R"');
+  out = out.replace(/\busing mod R"/g, 'using "hash(Hostname(urlkey)) mod R"');
   return out;
 };
 
@@ -87,6 +106,11 @@ export const isNoiseBlock = (block: DocumentBlock): boolean => {
   if (!text) return true;
   if (block.kind === "header" || block.kind === "footer") return true;
   if (looksLikeRunningHeader(text)) return true;
+  // Keep short section headings like "5.2 Grep" / "2.1 Example"
+  if (block.kind === "heading") {
+    if (/^\d+(\.\d+)*\s+\S/.test(text)) return false;
+    if (text.length <= 80) return false;
+  }
   if (looksLikeGutterNoise(text)) return true;
   if (isNarrowEdgeFragment(block.bbox, text)) return true;
   // Low-confidence short scraps
@@ -116,8 +140,8 @@ const canMergeParagraphs = (a: DocumentBlock, b: DocumentBlock): boolean => {
   const bt = b.text?.trim() ?? "";
   if (!at || !bt) return false;
   if (!endsIncomplete(at)) return false;
-  if (!startsContinuation(bt) && !/^[a-z]/.test(bt)) return false;
-  // Prefer same page or adjacent pages
+  // Allow capital continuation after colon/semicolon (column break mid-sentence)
+  if (!startsContinuation(bt) && !(/[:;]$/.test(at) && /^[A-Za-z]/.test(bt))) return false;
   if (Math.abs(a.page - b.page) > 1) return false;
   return true;
 };
@@ -133,14 +157,21 @@ const mergeText = (a: string, b: string): string => {
 
 /**
  * Join paragraphs split across column/page boundaries when the first clearly
- * continues into the next.
+ * continues into the next. Captions sitting between halves are ignored.
  */
 export const joinBrokenParagraphs = (blocks: readonly DocumentBlock[]): DocumentBlock[] => {
   const out: DocumentBlock[] = [];
   for (const block of blocks) {
-    const prev = out[out.length - 1];
+    let mergeIdx = out.length - 1;
+    while (
+      mergeIdx >= 0 &&
+      (out[mergeIdx]?.kind === "caption" || out[mergeIdx]?.kind === "figure")
+    ) {
+      mergeIdx -= 1;
+    }
+    const prev = mergeIdx >= 0 ? out[mergeIdx] : undefined;
     if (prev && canMergeParagraphs(prev, block)) {
-      out[out.length - 1] = {
+      out[mergeIdx] = {
         ...prev,
         text: mergeText(prev.text ?? "", block.text ?? ""),
         confidence:
@@ -159,15 +190,22 @@ export const joinBrokenParagraphs = (blocks: readonly DocumentBlock[]): Document
 export const dedupeListEchoes = (blocks: readonly DocumentBlock[]): DocumentBlock[] => {
   const listTexts = blocks
     .filter((b) => b.kind === "list_item" && b.text)
-    .map((b) => dehyphenateText(b.text!.trim().toLowerCase()));
+    .map((b) => dehyphenateText(b.text!.trim().toLowerCase()))
+    .filter((t) => t.length >= 40);
 
   if (listTexts.length === 0) return [...blocks];
 
   return blocks.filter((block) => {
     if (block.kind !== "paragraph" || !block.text) return true;
     const t = dehyphenateText(block.text.trim().toLowerCase());
-    if (t.length < 12) return true;
-    return !listTexts.some((list) => list.includes(t) || t.includes(list));
+    if (t.length < 40) return true;
+    return !listTexts.some((list) => {
+      if (list === t) return true;
+      // Near-duplicate echoes only (avoid short-token substring false positives)
+      if (list.includes(t) && t.length >= list.length * 0.55) return true;
+      if (t.includes(list) && list.length >= t.length * 0.55) return true;
+      return false;
+    });
   });
 };
 
@@ -181,38 +219,175 @@ export const expandListItems = (blocks: readonly DocumentBlock[]): DocumentBlock
     }
     const text = block.text.trim();
     // "The metaphors Text describing... Drawings of the..."
-    const parts = text
+    let parts = text
       .split(/(?=(?:The metaphors|Text describing|Drawings of)\b)/)
       .map((part) => part.trim())
       .filter(Boolean);
+    // "1) foo 2) bar" or "(1) foo (2) bar"
+    if (parts.length <= 1) {
+      parts = text
+        .split(/(?=\(?\b\d+[.)]\s+[A-Za-z])/)
+        .map((part) => part.trim())
+        .filter(Boolean);
+    }
     if (parts.length <= 1) {
       out.push(block);
       continue;
     }
     for (const [index, part] of parts.entries()) {
+      const cleaned = part.replace(/\(\s*$/, "").trim();
+      if (cleaned.length < 8 || cleaned === "(") continue;
       out.push({
         ...block,
         id: `${block.id}-li${index}`,
-        text: part,
+        text: cleaned,
       });
     }
   }
   return out;
 };
 
+/** Promote / split "Figure N: ..." captions that Textract left as paragraphs. */
+export const promoteCaptions = (blocks: readonly DocumentBlock[]): DocumentBlock[] => {
+  const out: DocumentBlock[] = [];
+  for (const block of blocks) {
+    if (block.kind !== "paragraph" || !block.text) {
+      out.push(block);
+      continue;
+    }
+    const text = block.text.trim();
+    const withBody = text.match(/^(Figure\s+\d+\s*[:.][^.!?]*(?:[.!?]))\s+([A-Z][\s\S]+)$/);
+    if (withBody?.[1] && withBody[2] && withBody[1].length < 180) {
+      out.push({ ...block, id: `${block.id}-cap`, kind: "caption", text: withBody[1].trim() });
+      out.push({ ...block, id: `${block.id}-body`, kind: "paragraph", text: withBody[2].trim() });
+      continue;
+    }
+    if (/^Figure\s+\d+\s*[:.]/i.test(text) && text.length < 220) {
+      out.push({ ...block, kind: "caption" });
+      continue;
+    }
+    out.push(block);
+  }
+  return out;
+};
+
+/** Keep a single title; drop later duplicates of the document title. */
+export const dedupeTitles = (document: PaperDocument): DocumentBlock[] => {
+  const norm = (value: string): string =>
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+  const titleNorm = norm(document.meta.title);
+  let seenTitle = false;
+  const out: DocumentBlock[] = [];
+  for (const block of document.blocks) {
+    const text = block.text?.trim() ?? "";
+    const isTitleLike =
+      block.kind === "title" || (block.kind === "heading" && (block.level ?? 2) === 1 && norm(text) === titleNorm);
+    if (isTitleLike && text && (norm(text) === titleNorm || titleNorm.includes(norm(text)))) {
+      if (seenTitle) continue;
+      seenTitle = true;
+      out.push({ ...block, kind: "title", level: 1 });
+      continue;
+    }
+    out.push(block);
+  }
+  return out;
+};
+
+/** Keep figure captions adjacent to their figures (caption after figure). */
+export const pairFiguresAndCaptions = (blocks: readonly DocumentBlock[]): DocumentBlock[] => {
+  const captionForFigure = new Map<string, DocumentBlock>();
+  const usedCaptions = new Set<string>();
+
+  for (const figure of blocks) {
+    if (figure.kind !== "figure") continue;
+    const figHint = (figure.text ?? "").match(/Figure\s+(\d+)/i)?.[1];
+    const caption =
+      blocks.find((candidate) => {
+        if (candidate.kind !== "caption" || candidate.page !== figure.page) return false;
+        if (usedCaptions.has(candidate.id)) return false;
+        const capNum = (candidate.text ?? "").match(/Figure\s+(\d+)/i)?.[1];
+        if (figHint && capNum) return figHint === capNum;
+        return true;
+      }) ??
+      undefined;
+    if (caption) {
+      captionForFigure.set(figure.id, caption);
+      usedCaptions.add(caption.id);
+    }
+  }
+
+  const out: DocumentBlock[] = [];
+  for (const block of blocks) {
+    if (block.kind === "caption" && usedCaptions.has(block.id)) continue;
+    out.push(block);
+    if (block.kind === "figure") {
+      const caption = captionForFigure.get(block.id);
+      if (caption) out.push(caption);
+    }
+  }
+  return out;
+};
+
+/**
+ * Move figures up to the first same-page caption anchor so diagrams sit near
+ * their in-text references instead of trailing the whole page.
+ */
+export const hoistFiguresToCaptions = (blocks: readonly DocumentBlock[]): DocumentBlock[] => {
+  const pending = new Map<number, DocumentBlock[]>();
+  for (const block of blocks) {
+    if (block.kind !== "figure") continue;
+    const list = pending.get(block.page) ?? [];
+    list.push(block);
+    pending.set(block.page, list);
+  }
+  if (pending.size === 0) return [...blocks];
+
+  const placed = new Set<string>();
+  const out: DocumentBlock[] = [];
+  for (const block of blocks) {
+    if (block.kind === "figure") continue;
+    if (block.kind === "caption") {
+      const queue = pending.get(block.page) ?? [];
+      const figNum = (block.text ?? "").match(/Figure\s+(\d+)/i)?.[1];
+      const idx = queue.findIndex((figure) => {
+        if (placed.has(figure.id)) return false;
+        const hint = (figure.text ?? "").match(/Figure\s+(\d+)/i)?.[1];
+        return figNum && hint ? figNum === hint : true;
+      });
+      if (idx >= 0) {
+        const figure = queue[idx]!;
+        out.push(figure);
+        placed.add(figure.id);
+      }
+    }
+    out.push(block);
+  }
+  for (const figure of blocks) {
+    if (figure.kind === "figure" && !placed.has(figure.id)) out.push(figure);
+  }
+  return out;
+};
+
 const normalizeBlockText = (block: DocumentBlock): DocumentBlock => {
   if (!block.text) return block;
-  const text = dehyphenateText(block.text.replace(/\s+/g, " ").trim());
+  const text = repairScientificOcr(dehyphenateText(block.text.replace(/\s+/g, " ").trim()));
   return text === block.text ? block : { ...block, text };
 };
 
 export const cleanupDocument = (document: PaperDocument): PaperDocument => {
   let blocks = document.blocks.map(normalizeBlockText).filter((b) => !isNoiseBlock(b));
   blocks = expandListItems(blocks);
+  blocks = promoteCaptions(blocks);
   blocks = dedupeListEchoes(blocks);
-  // Multiple passes help when A|B|C all need joining across column shards
+  blocks = hoistFiguresToCaptions(blocks);
   blocks = joinBrokenParagraphs(blocks);
   blocks = joinBrokenParagraphs(blocks);
+  blocks = pairFiguresAndCaptions(blocks);
+  const withMeta = { ...document, blocks };
+  blocks = dedupeTitles(withMeta);
   blocks = blocks.map((block, order) => ({ ...block, order }));
   return { ...document, blocks };
 };

@@ -1,11 +1,12 @@
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import type { Block } from "@aws-sdk/client-textract";
 import { cleanupDocument } from "./cleanup.js";
 import { buildEpub } from "./epub.js";
-import { enrichFigures, writeJson } from "./figures.js";
+import { enrichFigures, writeJson, type PageImage } from "./figures.js";
 import { textractBlocksToDocument } from "./ir.js";
 import { documentToMarkdown } from "./markdown.js";
 import {
@@ -37,6 +38,8 @@ export interface ConvertOptions {
   readonly pageImages?: readonly { readonly page: number; readonly filePath: string }[];
   /** Skip Textract and reuse blocks (for local iteration). */
   readonly existingBlocks?: readonly Block[];
+  /** When true, do not auto-render page images for figure crops. */
+  readonly skipPageRender?: boolean;
 }
 
 const uploadPdf = async (
@@ -54,6 +57,41 @@ const uploadPdf = async (
       ContentType: "application/pdf",
     }),
   );
+};
+
+/** Render PDF pages via PyMuPDF when available (local / rich Lambda images). */
+export const renderPdfPages = async (
+  pdfPath: string,
+  outDir: string,
+  dpi = 150,
+): Promise<PageImage[]> => {
+  await mkdir(outDir, { recursive: true });
+  const script = `
+import fitz, json, sys
+pdf_path, out_dir, dpi = sys.argv[1], sys.argv[2], float(sys.argv[3])
+doc = fitz.open(pdf_path)
+pages = []
+zoom = dpi / 72.0
+mat = fitz.Matrix(zoom, zoom)
+for i, page in enumerate(doc, start=1):
+    pix = page.get_pixmap(matrix=mat, alpha=False)
+    out = f"{out_dir}/page-{i:02d}.png"
+    pix.save(out)
+    pages.append({"page": i, "filePath": out})
+print(json.dumps(pages))
+`;
+  const result = spawnSync("python3", ["-c", script, pdfPath, outDir, String(dpi)], {
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  if (result.status !== 0) {
+    return [];
+  }
+  try {
+    return JSON.parse(result.stdout.trim()) as PageImage[];
+  } catch {
+    return [];
+  }
 };
 
 export const convertPdfBufferToEpub = async (opts: ConvertOptions): Promise<ConvertResult> => {
@@ -84,7 +122,15 @@ export const convertPdfBufferToEpub = async (opts: ConvertOptions): Promise<Conv
     sourceFileName: opts.sourceFileName,
   });
   document = cleanupDocument(document);
-  document = await enrichFigures(document, opts.pageImages ?? [], figuresDir);
+
+  let pageImages = opts.pageImages ?? [];
+  if (pageImages.length === 0 && !opts.skipPageRender) {
+    const pdfPath = path.join(workDir, opts.sourceFileName);
+    await writeFile(pdfPath, opts.pdfBytes);
+    pageImages = await renderPdfPages(pdfPath, path.join(workDir, "pages"));
+  }
+
+  document = await enrichFigures(document, pageImages, figuresDir);
   await writeJson(irPath, document);
   await writeFile(markdownPath, documentToMarkdown(document), "utf8");
   await buildEpub(document, figuresDir, epubPath);

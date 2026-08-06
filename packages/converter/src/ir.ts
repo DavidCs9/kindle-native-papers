@@ -38,11 +38,11 @@ const bboxFromBlock = (block: Block): BoundingBox | undefined => {
   };
 };
 
-const centerX = (block: Block): number => {
-  const box = block.Geometry?.BoundingBox;
-  if (!box) return 0;
-  return (box.Left ?? 0) + (box.Width ?? 0) / 2;
-};
+const topOf = (block: Block): number => block.Geometry?.BoundingBox?.Top ?? 0;
+const leftOf = (block: Block): number => block.Geometry?.BoundingBox?.Left ?? 0;
+const widthOf = (block: Block): number => block.Geometry?.BoundingBox?.Width ?? 0;
+
+const centerX = (block: Block): number => leftOf(block) + widthOf(block) / 2;
 
 /**
  * Detect a vertical gutter between columns from block center-x histogram.
@@ -55,7 +55,6 @@ export const detectColumnSplit = (blocks: readonly Block[]): number | null => {
     .sort((a, b) => a - b);
   if (centers.length < 4) return null;
 
-  // Largest gap in the middle band suggests two columns
   let bestGap = 0;
   let bestMid = 0.5;
   for (let i = 0; i < centers.length - 1; i += 1) {
@@ -75,24 +74,89 @@ export const detectColumnSplit = (blocks: readonly Block[]): number | null => {
   return bestMid;
 };
 
-/** Column-major reading order: page → column (L then R) → top → left. */
-export const compareReadingOrder = (a: Block, b: Block, splitByPage: ReadonlyMap<number, number | null>): number => {
-  const ap = a.Page ?? 1;
-  const bp = b.Page ?? 1;
-  if (ap !== bp) return ap - bp;
+/** Full-width or truly gutter-crossing / centered band blocks (title, authors). */
+export const isSpanningBlock = (block: Block, split: number): boolean => {
+  const box = block.Geometry?.BoundingBox;
+  if (!box) return false;
+  const left = box.Left ?? 0;
+  const width = box.Width ?? 0;
+  const right = left + width;
+  const cx = left + width / 2;
+  if (width >= 0.45) return true;
+  // Centered bands (author lines, subtitles) — not regular column text
+  if (width >= 0.2 && Math.abs(cx - 0.5) <= 0.1) return true;
+  // Must deeply cross the gutter into both columns (avoid left-col blocks that only touch)
+  const crossesDeeply = left < split - 0.05 && right > split + 0.05;
+  if (!crossesDeeply) return false;
+  return split - left >= 0.15 && right - split >= 0.15;
+};
 
-  const split = splitByPage.get(ap) ?? null;
-  const at = a.Geometry?.BoundingBox?.Top ?? 0;
-  const bt = b.Geometry?.BoundingBox?.Top ?? 0;
-  const al = a.Geometry?.BoundingBox?.Left ?? 0;
-  const bl = b.Geometry?.BoundingBox?.Left ?? 0;
+const byTopLeft = (a: Block, b: Block): number => topOf(a) - topOf(b) || leftOf(a) - leftOf(b);
 
-  if (split != null) {
-    const aCol = centerX(a) < split ? 0 : 1;
-    const bCol = centerX(b) < split ? 0 : 1;
-    if (aCol !== bCol) return aCol - bCol;
+/**
+ * Reading order for a single page:
+ * 1) Header spanning bands above column body (title/authors)
+ * 2) Left column top→bottom
+ * 3) Right column top→bottom
+ * 4) Mid/late spanning blocks (figures) after column text
+ */
+export const sortPageReadingOrder = (blocks: readonly Block[], split: number | null): Block[] => {
+  const content = blocks.filter(
+    (b) =>
+      b.BlockType !== "LAYOUT_HEADER" &&
+      b.BlockType !== "LAYOUT_FOOTER" &&
+      b.BlockType !== "LAYOUT_PAGE_NUMBER",
+  );
+  if (content.length <= 1) return [...content];
+  if (split == null) return content.slice().sort(byTopLeft);
+
+  const spans = content.filter((b) => isSpanningBlock(b, split));
+  const columnar = content.filter((b) => !isSpanningBlock(b, split));
+  const firstColTop = columnar.length > 0 ? Math.min(...columnar.map(topOf)) : 1;
+
+  // Figures always trail page text; only title/author bands stay in the header.
+  const headerSpans = spans
+    .filter((b) => b.BlockType !== "LAYOUT_FIGURE" && topOf(b) < firstColTop - 0.008)
+    .sort(byTopLeft);
+  const bodySpans = spans
+    .filter((b) => b.BlockType === "LAYOUT_FIGURE" || topOf(b) >= firstColTop - 0.008)
+    .sort(byTopLeft);
+
+  const left = columnar.filter((b) => centerX(b) < split).sort(byTopLeft);
+  const right = columnar.filter((b) => centerX(b) >= split).sort(byTopLeft);
+
+  // Place mid-page figures/tables after both columns so they don't interrupt column text.
+  return [...headerSpans, ...left, ...right, ...bodySpans];
+};
+
+/** Multi-page stable sort using per-page reading order. */
+export const sortBlocksReadingOrder = (
+  blocks: readonly Block[],
+  splitByPage: ReadonlyMap<number, number | null>,
+): Block[] => {
+  const byPage = new Map<number, Block[]>();
+  for (const block of blocks) {
+    const page = block.Page ?? 1;
+    const list = byPage.get(page) ?? [];
+    list.push(block);
+    byPage.set(page, list);
   }
-  return at - bt || al - bl;
+  const pages = [...byPage.keys()].sort((a, b) => a - b);
+  const out: Block[] = [];
+  for (const page of pages) {
+    out.push(...sortPageReadingOrder(byPage.get(page) ?? [], splitByPage.get(page) ?? null));
+  }
+  return out;
+};
+
+/** @deprecated kept for tests — prefer sortPageReadingOrder */
+export const compareReadingOrder = (
+  a: Block,
+  b: Block,
+  splitByPage: ReadonlyMap<number, number | null>,
+): number => {
+  const sorted = sortBlocksReadingOrder([a, b], splitByPage);
+  return sorted[0] === a ? -1 : 1;
 };
 
 const childText = (block: Block, byId: ReadonlyMap<string, Block>): string => {
@@ -156,15 +220,16 @@ export const textractBlocksToDocument = (opts: {
     }
     const splitByPage = new Map<number, number | null>();
     for (const [page, pageBlocks] of byPage) {
-      // Only use text-like layout blocks for column detection
       const textish = pageBlocks.filter((b) => {
         const kind = layoutKind(b.BlockType);
         return kind === "paragraph" || kind === "heading" || kind === "title" || kind === "list_item";
       });
-      splitByPage.set(page, detectColumnSplit(textish.length >= 4 ? textish : pageBlocks));
+      // Exclude wide spanning candidates from split detection so title/authors don't distort the gutter gap
+      const forSplit = (textish.length >= 4 ? textish : pageBlocks).filter((b) => widthOf(b) < 0.42);
+      splitByPage.set(page, detectColumnSplit(forSplit.length >= 4 ? forSplit : textish));
     }
 
-    const sorted = layoutBlocks.slice().sort((a, b) => compareReadingOrder(a, b, splitByPage));
+    const sorted = sortBlocksReadingOrder(layoutBlocks, splitByPage);
 
     for (const block of sorted) {
       const kind = layoutKind(block.BlockType);
@@ -195,9 +260,10 @@ export const textractBlocksToDocument = (opts: {
     }
     const splitByPage = new Map<number, number | null>();
     for (const [page, pageBlocks] of byPage) {
-      splitByPage.set(page, detectColumnSplit(pageBlocks));
+      const forSplit = pageBlocks.filter((b) => widthOf(b) < 0.42);
+      splitByPage.set(page, detectColumnSplit(forSplit.length >= 4 ? forSplit : pageBlocks));
     }
-    const sorted = lines.slice().sort((a, b) => compareReadingOrder(a, b, splitByPage));
+    const sorted = sortBlocksReadingOrder(lines, splitByPage);
     for (const block of sorted) {
       const text = dehyphenateText(block.Text?.trim() ?? "");
       if (!text) continue;

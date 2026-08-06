@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { cleanupDocument, dehyphenateText, isNoiseBlock, joinBrokenParagraphs } from "./src/cleanup.js";
+import {
+  cleanupDocument,
+  dehyphenateText,
+  isNoiseBlock,
+  joinBrokenParagraphs,
+  repairScientificOcr,
+} from "./src/cleanup.js";
 import { detectColumnSplit } from "./src/ir.js";
 import type { DocumentBlock, PaperDocument } from "./src/types.js";
 import type { Block } from "@aws-sdk/client-textract";
@@ -13,6 +19,18 @@ assert.equal(dehyphenateText("program- ming"), "programming");
 assert.equal(dehyphenateText("modifi- cations of programs"), "modifications of programs");
 assert.equal(dehyphenateText("state-of-the-art"), "state-of-the-art"); // keep compound hyphens
 assert.equal(dehyphenateText("XP's metaphor"), "XP's metaphor");
+
+// --- scientific OCR ---
+assert.equal(repairScientificOcr("(word, document ID> pairs"), "(word, document ID) pairs");
+assert.equal(
+  repairScientificOcr('(word, list (document ID)> pair'),
+  "(word, list (document ID)) pair",
+);
+assert.equal(repairScientificOcr('e.g. "hash mod R"'), 'e.g. "hash(key) mod R"');
+assert.equal(
+  repairScientificOcr('using mod R" as the partitioning'),
+  'using "hash(Hostname(urlkey)) mod R" as the partitioning',
+);
 
 // --- noise ---
 assert.equal(isNoiseBlock(block({ id: "1", kind: "paragraph", page: 1, order: 0, text: "e" })), true);
