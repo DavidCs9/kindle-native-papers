@@ -24,6 +24,9 @@ Parameters:
   ApiCodeS3Key:
     Type: String
     Default: kindle-papers/api-lambda.zip
+  WorkerImageUri:
+    Type: String
+    Description: ECR image URI for the Python convert worker (tag or digest)
 
 Conditions:
   HasAdminEmail: !Not [!Equals [!Ref AdminEmail, ""]]
@@ -189,6 +192,16 @@ Resources:
                 Resource: "*"
               - Effect: Allow
                 Action:
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:BatchGetImage
+                  - ecr:BatchCheckLayerAvailability
+                Resource: !Sub arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${AWS::StackName}-worker
+              - Effect: Allow
+                Action:
+                  - ecr:GetAuthorizationToken
+                Resource: "*"
+              - Effect: Allow
+                Action:
                   - s3:GetObject
                 Resource: !Sub "${DataBucket.Arn}/*"
               - Sid: TextractReadUploads
@@ -227,9 +240,8 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: !Sub "${AWS::StackName}-worker"
-      Runtime: nodejs24.x
+      PackageType: Image
       Architectures: [x86_64]
-      Handler: worker.handler
       Role: !GetAtt LambdaRole.Arn
       Timeout: 900
       MemorySize: 2048
@@ -238,8 +250,9 @@ Resources:
       EphemeralStorage:
         Size: 2048
       Code:
-        S3Bucket: !Ref ApiCodeS3Bucket
-        S3Key: !Ref ApiCodeS3Key
+        ImageUri: !Ref WorkerImageUri
+      ImageConfig:
+        Command: ["handler.handler"]
       Environment:
         Variables:
           JOBS_TABLE_NAME: !Ref JobsTable

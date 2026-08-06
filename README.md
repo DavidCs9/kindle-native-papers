@@ -23,11 +23,12 @@ Outputs land in `artifacts/naur/` (gitignored): Textract JSON, IR, markdown dump
 
 ## Repo layout
 
-- `packages/converter` — Textract → IR → EPUB
+- `packages/converter` — Textract → IR → EPUB (TypeScript; local spikes / API zip still ships this)
+- `apps/worker` — **Python Lambda container** convert worker (PyMuPDF figures) → ECR
 - `scripts/spike-naur.ts` — local quality spike
-- `apps/api` — Lambda handlers
+- `apps/api` — API Lambda handlers (Node zip)
 - `apps/web` — React SPA
-- `infra/` — CloudFormation
+- `infra/` — CloudFormation + worker image packaging
 
 ## Deploy
 

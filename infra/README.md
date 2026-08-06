@@ -15,11 +15,29 @@ export ADMIN_EMAIL=you@example.com   # optional; creates Cognito user (temp pass
 bash infra/deploy.sh
 ```
 
+Deploy builds:
+
+1. API Lambda **zip** (Node) → S3
+2. Worker Lambda **container image** (Python + PyMuPDF) → ECR `kindle-papers-app-worker`
+3. CloudFormation app stack with `WorkerImageUri`
+4. SPA sync to S3 / CloudFront
+
 Creates/uses:
 
 - ACM stack `kindle-papers-cert` in **us-east-1** (CloudFront requirement)
 - App stack `kindle-papers-app` in **us-east-2** (API, Cognito, Lambdas, DynamoDB, data S3)
 - Artifact bucket `kindle-papers-deploy-<account>-us-east-2` (same region as Lambdas)
+- ECR repo `kindle-papers-app-worker` (Python convert worker)
+
+### Worker (Python ECR)
+
+The convert worker runs as a Lambda container so figure cropping can use PyMuPDF + Pillow:
+
+```bash
+bash infra/package-worker-image.sh
+```
+
+Source: [`apps/worker/`](../apps/worker/) (handler + `converter/` Python port of `packages/converter`).
 
 ### GitHub Actions CI/CD
 
