@@ -6,13 +6,15 @@ export type {
   PaperDocument,
   TocEntry,
 } from "./types.js";
-export { textractBlocksToDocument } from "./ir.js";
 export {
   cleanupDocument,
   dehyphenateText,
   isNoiseBlock,
   joinBrokenParagraphs,
+  promoteCaptions,
+  dedupeTitles,
 } from "./cleanup.js";
+export { detectColumnSplit, sortPageReadingOrder, textractBlocksToDocument } from "./ir.js";
 export {
   collectAnalysisBlocks,
   ConverterError,
@@ -24,4 +26,4 @@ export {
 export { enrichFigures, writeJson } from "./figures.js";
 export { buildToc, documentToMarkdown } from "./markdown.js";
 export { buildEpub } from "./epub.js";
-export { convertPdfBufferToEpub } from "./pipeline.js";
+export { convertPdfBufferToEpub, renderPdfPages } from "./pipeline.js";

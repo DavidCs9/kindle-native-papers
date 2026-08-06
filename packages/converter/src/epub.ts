@@ -104,7 +104,6 @@ const contentXhtml = (document: PaperDocument): string => {
 </head>
 <body>
   <section epub:type="bodymatter">
-    <p class="meta">Source: ${escapeXml(document.meta.sourceFileName)} · ${document.meta.pageCount} pages · Textract</p>
     ${body}
   </section>
 </body>
