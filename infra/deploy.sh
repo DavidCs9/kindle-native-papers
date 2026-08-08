@@ -24,20 +24,21 @@ if ! aws s3api head-bucket --bucket "$ARTIFACT_BUCKET" 2>/dev/null; then
   fi
 fi
 
-echo "Packaging Lambda…"
+echo "Packaging API Lambda…"
 bash "$ROOT/infra/package-lambda.sh"
 aws s3 cp "$ROOT/infra/.packaged/api-lambda.zip" "s3://$ARTIFACT_BUCKET/kindle-papers/api-lambda.zip"
 
+echo "Building Python worker image…"
+WORKER_IMAGE_URI="$(bash "$ROOT/infra/package-worker-image.sh" | tail -1)"
+echo "WorkerImageUri=$WORKER_IMAGE_URI"
+
 # CloudFormation does not redeploy when the S3 object bytes change under the same key.
-# Always push the zip to both Lambda functions after upload.
+# Always push the zip to the API Lambda after upload. Worker is an ECR image.
 if aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK_APP" >/dev/null 2>&1; then
-  echo "Updating Lambda function code…"
+  echo "Updating API Lambda function code…"
   aws lambda update-function-code --region "$REGION" --function-name "${STACK_APP}-api" \
     --s3-bucket "$ARTIFACT_BUCKET" --s3-key kindle-papers/api-lambda.zip >/dev/null
-  aws lambda update-function-code --region "$REGION" --function-name "${STACK_APP}-worker" \
-    --s3-bucket "$ARTIFACT_BUCKET" --s3-key kindle-papers/api-lambda.zip >/dev/null
-  aws lambda wait function-updated --region "$REGION" --function-name "${STACK_APP}-api"
-  aws lambda wait function-updated --region "$REGION" --function-name "${STACK_APP}-worker"
+  aws lambda wait function-updated --region "$REGION" --function-name "${STACK_APP}-api" || true
 fi
 
 echo "Deploying certificate stack (us-east-1)…"
@@ -58,6 +59,7 @@ PARAMS=(
   "CertificateArn=$CERT_ARN"
   "ApiCodeS3Bucket=$ARTIFACT_BUCKET"
   "ApiCodeS3Key=kindle-papers/api-lambda.zip"
+  "WorkerImageUri=$WORKER_IMAGE_URI"
 )
 if [[ -n "$ADMIN_EMAIL" ]]; then
   PARAMS+=("AdminEmail=$ADMIN_EMAIL")
@@ -71,6 +73,14 @@ aws cloudformation deploy \
   --capabilities CAPABILITY_NAMED_IAM \
   --parameter-overrides "${PARAMS[@]}" \
   --no-fail-on-empty-changeset
+
+# Ensure worker is on the image we just pushed (CFN may not replace if URI param unchanged on digest).
+if aws lambda get-function --region "$REGION" --function-name "${STACK_APP}-worker" >/dev/null 2>&1; then
+  echo "Updating worker Lambda image…"
+  aws lambda update-function-code --region "$REGION" --function-name "${STACK_APP}-worker" \
+    --image-uri "$WORKER_IMAGE_URI" >/dev/null
+  aws lambda wait function-updated --region "$REGION" --function-name "${STACK_APP}-worker" || true
+fi
 
 API_URL="$(aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK_APP" \
   --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)"

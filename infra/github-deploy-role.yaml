@@ -130,6 +130,7 @@ Resources:
                   - iam:UntagRole
                   - iam:UpdateAssumeRolePolicy
                   - lambda:*
+                  - ecr:*
                   - logs:*
                   - route53:ChangeResourceRecordSets
                   - route53:GetChange
